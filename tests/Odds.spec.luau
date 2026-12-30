@@ -5,6 +5,27 @@ local Odds = require("@src/Odds")
 local Test = require("./Test")
 
 return function(test: Test.Case)
+	test("stock-only batches resolve odds once per availability change", function()
+		local loot = DropTable.new():add("Gold", 1, { stock = 3 }):add("Silver", 1):build()
+		local resolve = Odds.resolve
+		local calls = 0
+		Odds.resolve = function(...)
+			calls += 1
+			return resolve(...)
+		end
+		local ok, failure = pcall(function()
+			loot:rollMany(8, {
+				state = loot:createState(),
+				rng = function()
+					return 0
+				end,
+			})
+		end)
+		Odds.resolve = resolve
+		assert(ok, tostring(failure))
+		Test.equal(calls, 2)
+	end)
+
 	test("shared hard pity keeps the eligible members' relative weights", function()
 		local loot = DropTable.new()
 			:addNothing(9)

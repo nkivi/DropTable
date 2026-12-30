@@ -44,6 +44,8 @@ In this example, selecting the `gems` branch performs either two or three draws 
 
 Unlike item entries, `qty` on `addTable()` controls the **number of child draws**, not the quantity of a reward. Each child draw can produce its own reward quantity or result in a miss.
 
+Nested quantities multiply along a branch. Use `getRollLimit()` on the root pool to check how many rolls fit the draw budget even when each child quantity rolls its maximum. [Check batch size](./rolling.md#check-batch-size-before-offering-a-roll)
+
 Keep in mind that a parent roll selects only one branch. In this example, the player receives either coins or rewards from the `gems` subtable, not both.
 
 To grant guaranteed loot alongside a chance at bonus rewards, perform two separate rolls and combine their results. See [Monster drops](../examples/monster-drops.md) for an example.

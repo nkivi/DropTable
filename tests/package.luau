@@ -47,6 +47,7 @@ local ok, failure = pcall(function()
 	local smokeBody = [=[
 local entries: { DropTable.RawEntry } = { { kind = "item", id = "Gold", weight = 1, options = { stock = 1 } } }
 local loot = DropTable.fromData(entries)
+assert(loot:getRollLimit() == 10000, "Expected full batch size for a flat table")
 local results, state = loot:roll({ state = loot:createState(), rng = DropTable.Prng.new(42) })
 assert(results[1].id == "Gold" and results[1].qty == 1, "Expected a Gold reward")
 assert(loot:getPreview({ state = loot:restoreState(loot:serializeState(state)) })[1].chance == 0, "Expected depleted Gold")

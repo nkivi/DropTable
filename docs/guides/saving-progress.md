@@ -28,6 +28,8 @@ local resumed = pool:restoreState(savedProgress)
 
 Use stable entry IDs, pity group names, and subtable keys to carry progress across definition changes. When restoring, removed keys are ignored and new keys start fresh. Rename keys only if you also migrate the old records or intend to start those counters over. An unsupported schema version raises an error. Handle that load failure before allowing a claim or writing a replacement record.
 
+Use valid UTF-8 for entry IDs, pity group names, and subtable keys. The same rule applies to a reward ID used as the default key for stock or pity. DropTable checks these keys when building the definition so invalid keys are caught before saving to a DataStore. Ordinary Unicode text, including emoji, is supported.
+
 Give each root pool its own field or key within the player's record. For a seasonal reset, include the season in that field or key. Serialized progress contains the save format version and counters, so any pool can restore keys that happen to match. Reusing a key for a different reward can carry the old stock or pity to the new reward. Distinguish a successful load with no saved progress from a failed load. Only the first case should start fresh.
 
 ## Roblox DataStore

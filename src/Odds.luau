@@ -57,6 +57,7 @@ function Odds.resolve(
 	local available: { [number]: boolean } = {}
 	local ordinary = 0
 	local total = 0
+	local positiveGroups = 0
 
 	for index, entry in entries do
 		local stock = entry.stock
@@ -77,6 +78,9 @@ function Odds.resolve(
 				groupByKey[key] = group
 				table.insert(groups, group)
 				eligiblePity[key] = true
+			end
+			if group.weight == 0 and weight > 0 then
+				positiveGroups += 1
 			end
 			group.weight += weight
 			if weight < group.rarest then
@@ -118,20 +122,32 @@ function Odds.resolve(
 		return Odds.fromWeights(weights, eligiblePity)
 	end
 
-	local totalTarget = 0
+	local adjustedWeight = ordinary
+	local adjustedTarget = 0
 	local adjusted = false
 	for _, group in groups do
 		local base = if total > 0 then group.weight / total else 0
-		group.target = Pity.nextChance(policies[group.key], misses[group.key] or 0, base)
-		totalTarget += group.target
-		adjusted = adjusted or group.target ~= base
+		-- Leave room for an explicit 100% soft target when the base only rounded to 1.
+		local baseForPity = if base == 1 and (ordinary > 0 or positiveGroups > 1) then 1 - 2 ^ -53 else base
+		local target = Pity.nextChance(policies[group.key], misses[group.key] or 0, baseForPity)
+		if target == baseForPity then
+			group.target = base
+		else
+			group.target = target
+			adjustedWeight += group.weight
+			adjustedTarget += target
+			adjusted = true
+		end
 	end
 	-- Retain the original weights when pity leaves the odds alone, including very small probabilities.
 	if not adjusted then
 		return Odds.fromWeights(weights, eligiblePity)
 	end
 
-	local ordinaryTarget = math.max(0, 1 - totalTarget)
+	-- Unchanged groups keep their base share. Excluding that mass from both sides
+	-- preserves tiny ordinary chances when a dominant base chance rounds to one.
+	local remainder = if total > 0 then math.min(1, adjustedWeight / total) else 1
+	local ordinaryTarget = math.max(0, remainder - adjustedTarget)
 	for index, entry in entries do
 		if available[index] then
 			local group = if entry.pityKey then groupByKey[entry.pityKey] else nil

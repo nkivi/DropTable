@@ -25,7 +25,7 @@ Map the generated `Packages` directory to `ReplicatedStorage.Packages` in Rojo, 
 - **Limited stock:** Cap how many times each player can get an entry or open a nested table.
 - **Saveable progress:** Pity and stock live in an immutable state that you can serialize, store and restore.
 - **Odds preview:** `getPreview()` returns next-draw row chances. Subtables report conditional first-child odds. See the [preview guide](https://nkivi.github.io/DropTable/docs/guides/previews) for misses, nested outcomes, and multi-draw branches.
-- **Bulk rolls:** `rollMany()` handles multi-pulls, carries progress between draws and can merge duplicate rewards.
+- **Bulk rolls:** `rollMany()` carries progress between draws and can merge duplicate rewards. `getRollLimit()` gives a safe batch size for nested tables.
 - **Flexible setup:** Build tables in code with the builder, or load them from data with `fromData()`.
 - **Reproducible rolls:** Pass a seeded random stream to replay results in tests or bug reports.
 

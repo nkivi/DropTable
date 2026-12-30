@@ -4,6 +4,87 @@ local DropTable = require("@src")
 local Test = require("./Test")
 
 return function(test: Test.Case)
+	test("roll preflight counts the root and maximum child quantities", function()
+		local leaf = DropTable.new():add("Gold", 1, { qty = { min = 10000 } }):build()
+		local branch = DropTable.new():addTable("leaf", leaf, 1, { qty = { min = 4, max = 99 } }):build()
+		Test.equal(leaf:getRollLimit(), 10000)
+		Test.equal(branch:getRollLimit(), 1000)
+		local root = DropTable.new():addTable("branch", branch, 1, { qty = { min = 1, max = 10 } }):build()
+		Test.equal(root:getRollLimit(), 99)
+	end)
+
+	test("roll preflight detects oversized rolls without consuming state or random draws", function()
+		local leaf = DropTable.new():add("Gold", 1):build()
+		local wide = DropTable.new():addTable("leaf", leaf, 1, { qty = { min = 10000 } }):build()
+		local large = DropTable.new():addTable("wide", wide, 1, { qty = { min = 1, max = 10 } }):build()
+		Test.equal(large:getRollLimit(), 0)
+		local loot = DropTable.new()
+			:add("Coins", 1)
+			:addTable("disabled", large, 1, { stock = 0 })
+			:addTable("zeroWeight", large, 0)
+			:build()
+		Test.equal(loot:getRollLimit(), 10000)
+		local forced = DropTable.new():addTable("pity", large, 0, { pity = { hardAt = 1 } }):build()
+		Test.equal(forced:getRollLimit(), 0)
+		-- A conservative bound leaves shorter outcomes available to existing callers.
+		Test.equal(#large:roll({
+			rng = function()
+				return 0
+			end,
+		}), 10000)
+	end)
+
+	test("stock-only batch odds refresh at sellout and stay isolated between shared branches", function()
+		local child = DropTable.new():add("Gold", 1, { stock = 2 }):add("Silver", 1):build()
+		local loot = DropTable.new()
+			:addTable("first", child, 1, { stock = 1, qty = { min = 3 } })
+			:addTable("second", child, 1, { qty = { min = 3 } })
+			:build()
+		local state = loot:createState()
+		local results, progress = loot:rollMany(3, {
+			state = state,
+			rng = function()
+				return 0
+			end,
+		})
+		local ids: { string } = {}
+		for index, reward in results do
+			ids[index] = reward.id
+		end
+		Test.equalArray(ids, { "Gold", "Gold", "Silver", "Gold", "Gold", "Silver", "Silver", "Silver", "Silver" })
+		Test.equal(progress.nested.first.spent.Gold, 2)
+		Test.equal(progress.nested.second.spent.Gold, 2)
+		Test.equal(state.nested.first, nil)
+	end)
+
+	test("stock-only batches preserve seeded rewards and RNG position across sellouts", function()
+		local loot = DropTable.new()
+			:add("Gold", 5, { stock = 3, qty = { min = 1, max = 3 } })
+			:add("Gem", 3, { stock = 2 })
+			:add("Silver", 1, { stock = 1 })
+			:build()
+		local batchRng, singleRng = DropTable.Prng.new(137), DropTable.Prng.new(137)
+		local initial = loot:createState()
+		local results, progress = loot:rollMany(10, { state = initial, rng = batchRng })
+		local current = initial
+		local index = 0
+		for _ = 1, 10 do
+			local single, after = loot:roll({ state = current, rng = singleRng })
+			current = after
+			for _, reward in single do
+				index += 1
+				Test.equal(results[index].id, reward.id)
+				Test.equal(results[index].qty, reward.qty)
+			end
+		end
+		Test.equal(index, #results)
+		Test.equal(index, 6)
+		for key, used in progress.spent do
+			Test.equal(used, current.spent[key])
+		end
+		Test.equalArray(batchRng:getState(), singleRng:getState())
+	end)
+
 	test("stateful rolls need state and consume stock only in the returned state", function()
 		local loot = DropTable.new():add("Gold", 1, { qty = { min = 1000 }, stock = 1 }):build()
 		local state: DropTable.DropTableState = loot:createState()

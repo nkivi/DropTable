@@ -4,6 +4,64 @@ local DropTable = require("@src")
 local Test = require("./Test")
 
 return function(test: Test.Case)
+	test("an explicit 100 percent soft target can override a base chance that rounded to one", function()
+		local function build(curve: (number, number) -> number): DropTable.DropTable
+			return DropTable.new()
+				:add("Featured", 1e16, { pity = { hardAt = 4, softStart = 1, curve = curve } })
+				:add("Ordinary", 1)
+				:build()
+		end
+
+		local featured = build(function()
+			return 1
+		end)
+		local preview = featured:getPreview()
+		Test.equalArray({ preview[1].chance, preview[2].chance }, { 1, 0 })
+		local rewards = featured:roll({
+			state = featured:createState(),
+			rng = function()
+				return 0.75
+			end,
+		})
+		Test.equal(rewards[1].id, "Featured")
+
+		local passThrough = build(function(_, baseChance)
+			return baseChance
+		end)
+		assert(passThrough:getPreview()[2].chance > 0, "an unchanged target should keep the ordinary drop possible")
+	end)
+
+	test("soft pity preserves tiny ordinary odds next to a dominant unchanged group", function()
+		local loot = DropTable.new()
+			:add("Common", 1e16, { pity = { hardAt = 10 } })
+			:add("RareOrdinary", 1)
+			:add("Disabled", 1, {
+				pity = {
+					hardAt = 10,
+					softStart = 1,
+					curve = function()
+						return 0
+					end,
+				},
+			})
+			:build()
+		local state = loot:createState()
+		local preview = loot:getPreview({ state = state })
+		local expected = 2 / (1e16 + 2)
+		assert(math.abs(preview[2].chance - expected) < 1e-30, "ordinary odds should keep the freed chance")
+		Test.equal(preview[3].chance, 0)
+
+		local calls = 0
+		local rewards = loot:roll({
+			state = state,
+			rng = function()
+				calls += 1
+				return if calls == 1 then 0.5 else 0
+			end,
+		})
+		Test.equal(rewards[1].id, "RareOrdinary")
+	end)
+
 	test("preview reports duplicate reward rows and explicit misses in declaration order", function()
 		local entries: { DropTable.RawEntry } = {
 			{ kind = "item", id = "Gold", weight = 2, options = { qty = { min = 1000, max = 2000 } } },

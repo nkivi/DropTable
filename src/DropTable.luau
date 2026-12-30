@@ -136,8 +136,10 @@ type Definition = {
 	read _entries: { read [number]: CompiledEntry },
 	read _policies: { read [string]: PityConfig },
 	read _stateful: boolean,
+	read _stockOnly: boolean,
 	read _staticOdds: Odds.DrawOdds?,
 	read _depth: number,
+	read _maxDraws: number,
 }
 export type DropTable = typeof(setmetatable({} :: Definition, DropTable))
 
@@ -177,6 +179,7 @@ local function compile(entries: { Entry }): DropTable
 	local stateful = false
 	local hasLocalState = false
 	local depth = 1
+	local maxDraws = 1
 	local weights: { number } = {}
 	local total = 0
 	for _, entry in entries do
@@ -208,6 +211,7 @@ local function compile(entries: { Entry }): DropTable
 		assert(config == nil or type(config) == "table", "DropTable pity must be a table")
 		local group = if options then options.pityGroup else nil
 		assert(group == nil or isKey(group), "DropTable pityGroup must be a nonempty string")
+		assert(group == nil or utf8.len(group) ~= nil, "DropTable pityGroup must be valid UTF-8")
 		local tracksState = stock ~= nil or config ~= nil or group ~= nil
 		local id, key, child
 		if entry.kind == "item" then
@@ -229,6 +233,7 @@ local function compile(entries: { Entry }): DropTable
 			depth = math.max(depth, child._depth + 1)
 		end
 		if key ~= nil then
+			assert(utf8.len(key) ~= nil, "DropTable entry key must be valid UTF-8")
 			assert(not keys[key], "Duplicate DropTable entry key: " .. key)
 			keys[key] = true
 		end
@@ -236,6 +241,11 @@ local function compile(entries: { Entry }): DropTable
 		local pityKey = if type(group) == "string"
 			then "group:" .. group
 			else if config and type(key) == "string" then "entry:" .. key else nil
+		if child and stock ~= 0 and (weight > 0 or pityKey ~= nil) then
+			-- Keep the bound small even when quantities multiply across many levels.
+			local expanded = math.min(Limits.maxExpandedDraws + 1, 1 + max * child._maxDraws)
+			maxDraws = math.max(maxDraws, expanded)
+		end
 		if config then
 			local policy = Pity.compile(config)
 			local groupKey = assert(pityKey, "Pity entry is missing its key")
@@ -272,8 +282,10 @@ local function compile(entries: { Entry }): DropTable
 		_entries = table.freeze(rows),
 		_policies = table.freeze(policies),
 		_stateful = stateful or hasLocalState,
+		_stockOnly = hasLocalState and next(policies) == nil,
 		_staticOdds = if hasLocalState then nil else Odds.fromWeights(weights, {}),
 		_depth = depth,
+		_maxDraws = maxDraws,
 	}
 	local loot = table.freeze(setmetatable(definition, DropTable))
 	compiled[loot] = true
@@ -401,6 +413,19 @@ function DropTable.createState(self: DropTable): DropTableState
 	return State.new(self)
 end
 
+--[=[
+	Returns a safe batch size for the expanded-draw limit, assuming each roll selects the most
+	expensive branch and draws its maximum quantity. Uses the definition without player progress.
+	A result of zero means the check cannot guarantee that a single roll fits the limit.
+
+	@method getRollLimit
+	@within DropTable
+	@return number -- A root draw count from 0 to 10,000.
+]=]
+function DropTable.getRollLimit(self: DropTable): number
+	return math.min(Limits.maxBatch, math.floor(Limits.maxExpandedDraws / self._maxDraws))
+end
+
 local function restoreProgress(self: DropTable, saved: unknown): DropTableState
 	local savedPity = State.read(saved, "pity")
 	local savedSpent = State.read(saved, "spent")
@@ -510,16 +535,37 @@ local function quantity(entry: CompiledEntry, rng: Rng): number
 	return rng:nextInt(entry.min, entry.max)
 end
 
+type StockOdds = {
+	spent: { read [string]: number },
+	odds: Odds.DrawOdds,
+}
+
 type RollContext = {
 	rng: Rng,
 	results: { DropResult },
 	remaining: number,
+	stockOdds: { [DropTable]: StockOdds },
 }
 
 local function draw(self: DropTable, state: DropTableState, context: RollContext): DropTableState
-	assert(context.remaining > 0, "DropTable roll exceeds 100000 expanded draws")
+	assert(context.remaining > 0, "DropTable roll exceeds 100000 expanded draws. Check getRollLimit() before rolling")
 	context.remaining -= 1
-	local odds = resolveOdds(self, state)
+	local odds: Odds.DrawOdds
+	local stockOdds: StockOdds? = nil
+	local staticOdds = self._staticOdds
+	if staticOdds then
+		odds = staticOdds
+	elseif self._stockOnly then
+		local cached = context.stockOdds[self]
+		if not cached or cached.spent ~= state.spent then
+			cached = { spent = state.spent, odds = resolveOdds(self, state) }
+			context.stockOdds[self] = cached
+		end
+		stockOdds = cached
+		odds = cached.odds
+	else
+		odds = resolveOdds(self, state)
+	end
 	local index = sample(odds, context.rng)
 	local entry = if index then self._entries[index] else nil
 	local spent: { [string]: number }? = nil
@@ -540,7 +586,12 @@ local function draw(self: DropTable, state: DropTableState, context: RollContext
 		if entry.stock ~= nil then
 			local key = assert(entry.key, "Stock entry is missing its key")
 			local updated = table.clone(state.spent) :: { [string]: number }
-			updated[key] = (state.spent[key] or 0) + 1
+			local used = (state.spent[key] or 0) + 1
+			updated[key] = used
+			-- The same sampler is valid for the new snapshot until membership changes.
+			if stockOdds and used < entry.stock then
+				stockOdds.spent = updated
+			end
 			spent = updated
 		end
 		if entry.kind == "item" then
@@ -584,7 +635,8 @@ local function rollMany(self: DropTable, count: number, opts: RollOptions?): ({ 
 		rng == nil or type(rng) == "function" or (type(rng) == "table" and getmetatable(rng) == Prng),
 		"DropTable rng must be a Prng or a callback"
 	)
-	local context: RollContext = { rng = rng or Prng.new(), results = {}, remaining = Limits.maxExpandedDraws }
+	local context: RollContext =
+		{ rng = rng or Prng.new(), results = {}, remaining = Limits.maxExpandedDraws, stockOdds = {} }
 	for _ = 1, count do
 		state = draw(self, state, context)
 	end
